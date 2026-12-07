@@ -30,20 +30,7 @@ pnpm dsh plugin --profile <name> add <本仓库路径>
 
 DeciLoop 的 bundle 会替换 AgentLoop。如果 profile 里已经有针对原 `agent-loop` 行的配置覆写，需要改成 DeciLoop 对应的行。本包以 DeepSeek Harness `0.2.2-rc.5` 为基准，`engines.dsh` 和 peer 依赖都固定在这个版本。
 
-## 决策端点
-
-在插件设置里选接口类型。固定接口的地址和模型留空时会用默认值，输入框里显示的是当前生效值；已经保存的 API Key 用 `*` 表示。选「跟随模型」时，地址、模型和密钥三个表单会隐藏。
-
-`follow` 是默认选项。它通过 Harness 的 LLM 服务，用当前选中的主模型完成决策，复用主模型的 provider 路由、端点、凭据、wire 协议、超时和重试策略，不需要单独配 `DECISION_API_KEY`。切换主模型后，下一次决策会立即跟上。
-
-| 接口 | 默认端点 | 默认模型 |
-| --- | --- | --- |
-| `follow` | 主模型路由 | 主模型（`provider/model`） |
-| `systemone` | `http://127.0.0.1:30000/v1/systemone` | `local-model` |
-| `chat_completions` | `http://127.0.0.1:30000/v1/chat/completions` | `local-model` |
-| `responses` | `http://127.0.0.1:30000/v1/responses` | `local-model` |
-
-System One 原生接口使用类型化协议，可以指向本地或自托管的兼容服务。固定接口读取 `apiKey`，为空时读取 `DECISION_API_KEY` 引用的凭据；没有配置密钥时，这个接口会保持空闲。本地无鉴权服务可以用占位令牌。
+要接其他模型服务，先看 [协议接入](docs/protocols.zh.md)。
 
 ## 策略配置
 
