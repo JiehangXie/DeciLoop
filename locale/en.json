@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeciLoop",
+    "description": "Routes tools, MCP servers, and skills through a System One decision model. Cache-first routing uses the main model's tool update capability to preserve reusable request prefixes. Set the credential in the plugin settings, then open a session to see decisions in the DeciLoop tab.",
+    "detail": "docs/DETAIL.md"
+  }
+}

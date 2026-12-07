@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeciLoop",
+    "description": "用 System One 决策模型筛选工具、匹配 MCP 服务、加载技能。缓存优先模式会尽量保留可复用的请求前缀。配好 API Key 后，会话的 DeciLoop 标签页会显示实时决策记录。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

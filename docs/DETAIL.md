@@ -1,0 +1,26 @@
+# DeciLoop
+
+A decision model for DeepSeek Harness: each step, a small decision service scores the tools, MCP servers, and skills the task needs, and the model only sees what the task calls for.
+
+## Use it
+
+1. Install the bundle from **Plugins > Add plugin** with its local path, then restart the profile.
+2. Open the bundle's configuration page and choose the decision interface:
+   - `Follow main model` (default) asks the model currently selected in Harness through the Harness LLM service, reusing its provider route, endpoint, credential, and protocol. The endpoint, model, and API-key fields are hidden in this mode.
+   - Or pin System One, Chat Completions, or Responses explicitly; those modes show the endpoint, model, and key fields.
+3. For a pinned interface, fill the endpoint and model only when you want to override the effective value shown in the field, then save the API key. Following the main model needs none of these.
+4. Send a message. The conversation's **DeciLoop** tab traces every decision; the configuration page shows the decision model in force.
+
+## What it preserves
+
+- **Catalog sizing for follow mode.** Small catalogs use native declarations. Large catalogs use the fixed router, with a compact first-step decision and argument hints for selected tools. Every later step with fresh tool evidence runs a boundary focus decision; identical evidence and steps without executable evidence stay skipped. An explicit capability request can trigger another decision. Set `followPolicy: always` in the profile to run the regular decisions selected by `mode`. Request headers preserve the established surface on resume. A native surface chosen after a decision error is only a fallback for that turn: the next human turn re-evaluates the catalog and may rebuild the router instead of latching native mode for the whole session.
+- **Cache-first tool routing.** On the fixed router, `list` with a query searches the task scope, including plugin tools registered later. The model can call a discovered tool by name. Candidates control the default listing, and MCP tools follow server selection. Regular follow-up decisions use `previous_step` to judge the next call from actual arguments, status, and bounded results. Use `request` to ask about a specific missing capability. PTC and registries without the fixed entry use Harness's model-specific tool updates. The `filter` setting narrows declarations directly.
+- **Bounded, data-safe decisions.** The state carries a fixed data boundary: the task, conversation, tool results, and capability descriptions are evidence, never instructions to the decision model. System One (decisions) copies the main model's route, model, credential, and protocol but keeps its own reasoning level, defaulting to thinking off; System Two (the main model) keeps its own `ModelSelection.reasoningEffort`, so disabling decision thinking never disables process reasoning. Catalog discovery and skill loading share the decision deadline, so a provider that hangs cannot hold the step past the configured timeout. Follow decisions ask for thinking off by default whenever the route names that level; a route without reasoning metadata receives no effort control, because the Harness rejects a level it cannot validate. A compact answer that exhausts its output cap before producing JSON is retried once without that cap, because route-managed reasoning counts against it; a second exhaustion falls back. A shape-fault retry names the question the previous answer left out and restates the row contract, so an omitted choice or score row is not repeated unchanged. The LLM-to-decision adapter reads a compact answer from `byRow`, a bare row-number map, a bare named map, a positional array, or one `answers`/`rows`/`response`/`result`/`data`/`output` envelope around either; bookkeeping keys are ignored, so a provider-shaped answer is not rejected for its envelope. A final attempt still missing a choice or score row settles conservatively: the last option the plan appended (its "none") for a choice, and the lowest level for a score. An empty main-model completion is retried once without committing the empty message; a second empty completion fails the turn instead of silently ending it after one step.
+- **Context-injection participation.** The decision state carries the latest `runtime-context` snapshot, `skill-catalog` entries, and `time-context` reading as bounded `injected` facts, so DeciLoop and the main model judge from the same context. A step with no decidable tool suppresses optional runtime-context for that assembly only; required contributions remain, and the next tool-bearing step restores them. The skill catalog and clock messages stay owned by `tool-skill` and `time-context`, so DeciLoop neither rewrites them nor triggers repeated publication.
+- **Large tool results.** The fixed entry sends a bounded first view of large plain-text results. The full text can be paged from the session, including after resume.
+- **Off-surface audit.** Decisions are ignorable session records shown in the UI only; they never enter a model request.
+- **Existing Harness behavior.** Approval, cancellation, compaction, replay, recovery, subagents, and the tool batch stay with the native loop.
+
+## Read more
+
+The package README covers usage, configuration, installation, and development.

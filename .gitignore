@@ -1,0 +1,12 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+
+# Scratch and logs
+.tmp/
+*.log

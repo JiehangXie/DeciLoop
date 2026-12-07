@@ -1,0 +1,13 @@
+# DeciLoop: the decision model that narrows tools and picks skills for each step.
+#
+# The stock driver row is disabled — DSH treats `name` in an id-targeted patch
+# as an identity assertion, not a replacement — and this bundle's row supplies
+# the vendored agent loop the decisions run inside. The
+# stock row ships `agents: []`; sessions are created on client request, so the
+# replacement loses nothing.
+- id: agent-loop
+  disabled: true
+- insert:
+    - id: deciloop
+      name: deciloop
+      config: {}
