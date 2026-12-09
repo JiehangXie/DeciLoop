@@ -14,10 +14,10 @@ declared in `package.json`, each under its own license:
 ## Vendored code
 
 `src/vendor/dsh-loop/` is the stock agent loop of
-[`@deepseek-ai/dsh-agent-loop`][1] 0.2.2-rc.5 (MIT), copied from
+[`@deepseek-ai/dsh-agent-loop`][1] 0.2.3-alpha.4 (MIT), copied from
 `packages/core/agent-loop/src` of the same repository and modified in two
 files: `agent.ts` consults DeciLoop's decision policy in `preStep` (before the
-step's surface is assembled), narrows the step's admitted `ResolvedToolSet` to
+step's surface is assembled), narrows the step's captured `ToolStep` to
 the decided names, suppresses the runtime snapshot when no decidable tool
 remains, and retries an empty completion once; `index.ts` spells the ambient
 `FiberState` const-enum members as literals, because this package's bundler

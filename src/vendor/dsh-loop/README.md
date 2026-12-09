@@ -1,8 +1,8 @@
 # Upstream loop
 
-MIT-licensed DeepSeek Harness loop, vendored at version `0.2.2-rc.5`,
+MIT-licensed DeepSeek Harness loop, vendored at version `0.2.3-alpha.4`,
 copied from `packages/core/agent-loop/src` at
-[`9c2670d3bc`](https://github.com/deepseek-ai/deepseek-harness/tree/9c2670d3bce5275e0d1610272958121af87787bb/packages/core/agent-loop/src).
+[`086c2aa5f3`](https://github.com/deepseek-ai/deepseek-harness/tree/086c2aa5f394717b2e3e16d8503266623ffd4cb4/packages/core/agent-loop/src).
 The adjacent LICENSE is the
 upstream copyright and license notice.
 
@@ -18,13 +18,13 @@ narrow patch instead of re-implementing it.
 ## The patch
 
 The patch is declared, not hand-maintained: [`scripts/vendor.patch.mjs`](../../scripts/vendor.patch.mjs)
-holds the ten text substitutions, split between `agent.ts` and `index.ts`.
+holds the eleven text substitutions (eight in `agent.ts`, three in `index.ts`).
 Everything else must stay byte-identical to the installed
 `@deepseek-ai/dsh-agent-loop` package.
 
 | File | Change |
 | --- | --- |
-| `agent.ts` | Resolve the step's scoped tools, consult `prepareDecisionStep` before assembly, narrow the admitted `ResolvedToolSet` to the decided names, suppress the runtime snapshot when no decidable tool remains, and retry an empty completion once. On the first prepared attempt, append the skill and guidance notes, bind the private router snapshot, and commit the audit. |
+| `agent.ts` | Capture the step's `ToolStep`, consult `prepareDecisionStep` before assembly, narrow the captured `ToolStep` to the decided names, suppress the runtime snapshot when no decidable tool remains, and retry an empty completion once. On the first prepared attempt, append the skill and guidance notes, bind the private router snapshot, and commit the audit. |
 | `index.ts` | Keep the official `Context.agentLoop` declaration instead of re-declaring it under this copy's nominal class; spell the non-inlined `FiberState` const-enum members as values. |
 
 Lifecycle, inbox claims and recovery, cancellation, assistant streaming,

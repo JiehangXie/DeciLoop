@@ -21,7 +21,7 @@ export const VENDOR = {
   /** Package whose installed `src/` is the upstream for this vendor. */
   package: '@deepseek-ai/dsh-agent-loop',
   /** Pinned version; the installed package must match it before syncing. */
-  version: '0.2.2-rc.5',
+  version: '0.2.3-alpha.4',
   /** Files copied verbatim plus the patched ones. */
   files: ['agent.ts', 'assistant-stream.ts', 'constants.ts', 'inbox.ts', 'index.ts', 'runtime-context.ts'],
   /** Files the patch edits; every other file must be byte-identical upstream. */
@@ -33,7 +33,7 @@ export const VENDOR = {
  */`,
         replace: ` *
  * DeciLoop modification (this file is vendored from
- * @deepseek-ai/dsh-agent-loop 0.2.2-rc.5, MIT): the driver consults the
+ * @deepseek-ai/dsh-agent-loop 0.2.3-alpha.4, MIT): the driver consults the
  * decision policy before assembling the surface and commits its audit when
  * the request is admitted.
  * @module deciloop/vendor/dsh-loop/agent
@@ -48,78 +48,62 @@ import { captureDecisionTools, narrowToolSet, prepareDecisionStep, type StepPoli
       },
       {
         find: `    selection: Readonly<ModelSelection>
-    /** Admission shared by the step's declarations and dispatch; the turn disposes it after the step. */
-    toolSet: ResolvedToolSet
+    /** Entries the step declared; its tool batch and program calls execute only these. */
+    toolStep: ToolStep
   }`,
         replace: `    selection: Readonly<ModelSelection>
-    /** Admission shared by the step's declarations and dispatch; the turn disposes it after the step. */
-    toolSet: ResolvedToolSet
+    /** Entries the step declared; its tool batch and program calls execute only these. */
+    toolStep: ToolStep
     policy?: StepPolicy
   }`,
       },
       {
-        find: `    const toolSet = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
-    try {
-      const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
-      signal.throwIfAborted()
-      const decision = await this.dispatch.waterfall(
-        'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
-        (): Promise<PreStepDecision> => {
-          const sections = renderContextSections(assembly)
-          const context = this.runtimeContext.project(sections)
-          return Promise.resolve<PreStepDecision>({
-            kind: 'enter',
-            messages: context === undefined ? claimed : [...claimed, context],
-          })
-        },
-      )
-      signal.throwIfAborted()
-      if (decision.kind === 'reject') {
-        toolSet.dispose()
-        return decision
-      }
-      return { ...decision, assembly, selection, toolSet }
-    } catch (error: unknown) {
-      toolSet.dispose()
-      throw error
-    }`,
-        replace: `    const captured = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
-    try {
-      // DeciLoop decides before the surface is assembled: a kept list shapes this
-      // step's prompt, request, and batch alike.
-      const capture = captureDecisionTools(captured, this, claimed)
-      const policy = capture.skipDecision ? undefined : await prepareDecisionStep(this, claimed, position, signal, capture.step, selection)
-      signal.throwIfAborted()
-      const toolSet = narrowToolSet(capture.step, this, policy?.keep)
-      const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
-      signal.throwIfAborted()
-      const decision = await this.dispatch.waterfall(
-        'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
-        (): Promise<PreStepDecision> => {
-          const sections = renderContextSections(assembly)
-          const context = policy?.suppressRuntimeContext === true ? undefined : this.runtimeContext.project(sections)
-          return Promise.resolve<PreStepDecision>({
-            kind: 'enter',
-            messages: context === undefined ? claimed : [...claimed, context],
-          })
-        },
-      )
-      signal.throwIfAborted()
-      if (decision.kind === 'reject') {
-        toolSet.dispose()
-        return decision
-      }
-      return {
-        ...decision,
-        ...policy === undefined ? {} : { policy },
-        ...policy?.startsRequestSeries === true ? { startsRequestSeries: true } : {},
-        assembly,
-        selection,
-        toolSet,
-      }
-    } catch (error: unknown) {
-      captured.dispose()
-      throw error
+        find: `    const toolStep = ToolStep.capture(this.loopCtx.tools, this)
+    const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolStep })
+    signal.throwIfAborted()
+    const decision = await this.dispatch.waterfall(
+      'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
+      (): Promise<PreStepDecision> => {
+        const sections = renderContextSections(assembly)
+        const context = this.runtimeContext.project(sections)
+        return Promise.resolve<PreStepDecision>({
+          kind: 'enter',
+          messages: context === undefined ? claimed : [...claimed, context],
+        })
+      },
+    )
+    signal.throwIfAborted()
+    if (decision.kind === 'reject') return decision
+    return { ...decision, assembly, selection, toolStep }`,
+        replace: `    const captured = ToolStep.capture(this.loopCtx.tools, this)
+    // DeciLoop decides before the surface is assembled: a kept list shapes this
+    // step's prompt, request, and batch alike.
+    const capture = captureDecisionTools(captured, this, claimed)
+    const policy = capture.skipDecision ? undefined : await prepareDecisionStep(this, claimed, position, signal, capture.step, selection)
+    signal.throwIfAborted()
+    const toolStep = narrowToolSet(capture.step, this, policy?.keep)
+    const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolStep })
+    signal.throwIfAborted()
+    const decision = await this.dispatch.waterfall(
+      'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
+      (): Promise<PreStepDecision> => {
+        const sections = renderContextSections(assembly)
+        const context = policy?.suppressRuntimeContext === true ? undefined : this.runtimeContext.project(sections)
+        return Promise.resolve<PreStepDecision>({
+          kind: 'enter',
+          messages: context === undefined ? claimed : [...claimed, context],
+        })
+      },
+    )
+    signal.throwIfAborted()
+    if (decision.kind === 'reject') return decision
+    return {
+      ...decision,
+      ...policy === undefined ? {} : { policy },
+      ...policy?.startsRequestSeries === true ? { startsRequestSeries: true } : {},
+      assembly,
+      selection,
+      toolStep,
     }`,
       },
       {
@@ -145,7 +129,7 @@ import { captureDecisionTools, narrowToolSet, prepareDecisionStep, type StepPoli
         for (const message of decision.policy.notes) {
           this.session.append('user/message', message, { surfaceOp: 'append' })
         }
-        decision.policy.commit(decision.toolSet)
+        decision.policy.commit(decision.toolStep)
       }
       firstAttempt = false`,
       },

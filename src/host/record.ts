@@ -5,7 +5,8 @@
  */
 
 import { z } from 'zod'
-import { pluginRecordOf, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import {
   DECISION_RECORD_TYPE, DECISION_SOURCE_KIND, MAX_OPTIONS, MAX_RECORDS,
   type DecisionDomain, type DecisionRecord, type DecisionStats, type DeciloopView, type EffectRecord,
@@ -94,7 +95,7 @@ export const viewSchema: z.ZodType<DeciloopView> = z.looseObject({
 /** A record before the session gives it a position. */
 export type UnplacedRecord = Omit<DecisionRecord, 'seq' | 'time'>;
 
-declare module '@deepseek-ai/dsh-session/types' {
+declare module '@deepseek-ai/dsh-session' {
   interface PluginRecordMap {
     [DECISION_RECORD_TYPE]: UnplacedRecord
   }

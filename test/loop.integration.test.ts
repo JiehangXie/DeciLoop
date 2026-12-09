@@ -12,13 +12,14 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, StreamChunk, ToolUpdate } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
-import { pluginRecordOf, type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import ToolRuntime, { defineTool, projectToolSchema, type ToolExecutor } from '@deepseek-ai/dsh-tools'
-import { ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import ToolRuntime, { defineTool, type ToolRegistry } from '@deepseek-ai/dsh-tools'
 import type { DeciloopView } from '../src/shared/contract.ts'
 import { DECISION_RECORD_TYPE } from '../src/shared/contract.ts'
 import { recordOf } from '../src/host/record.ts'
@@ -192,10 +193,11 @@ async function mount(t: TestContext, options: MountOptions): Promise<Mounted> {
   t.after(async () => { await ctx.fiber.dispose() })
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   if (options.withoutRouter) noRouter.add(ctx)
   await ctx.plugin(AgentRegistry)
   for (const name of TOOLS) ctx.tools.register(probe(name))
@@ -354,7 +356,7 @@ test('an intent decision narrows the very first step, and a step boundary may wi
   assert.equal(view.stats.toolsRevealed, 1)
   assert.equal(view.stats.hiddenShare, (2 / 3 + 1 / 3 + 1 / 3) / 3)
   // The registry itself was never restricted.
-  assert.equal(agent.ctx.tools.definitions(agent).filter(tool => tool.name !== TOOL_ROUTER_NAME).length, TOOLS.length)
+  assert.equal(agent.ctx.tools.getAll(agent).filter(tool => tool.name !== TOOL_ROUTER_NAME).length, TOOLS.length)
 })
 
 test('a step with no decidable tool suppresses optional runtime context', async (t) => {
@@ -934,6 +936,79 @@ test('a hidden task-pool tool still runs when the model calls it without fallbac
   assert.deepEqual(viewOf(ctx, agent).decisions[1]?.toolSet?.hidden, ['gamma', 'beta'])
 })
 
+test('the router reconciles argument spellings against the target schema', async (t) => {
+  const { ctx, adapter } = await mount(t, {
+    config: { tools: { surface: 'cache' } },
+    script: [
+      routeCall('quoted', { operation: 'call', name: 'quote', args: { symbols: ['ADBE'], query: 'AI' } }),
+      routeCall('spread', { operation: 'call', name: 'quote', args: { symbols: ['MSFT'] }, query: 'cloud' }),
+      textResponse('done'),
+    ],
+    decider: byTables([{ quote: 0.9 }]),
+  })
+  ctx.tools.register(defineTool({
+    name: 'quote',
+    description: 'Quote one ticker by keyword.',
+    parameters: {
+      symbol: { type: 'string', required: true },
+      keyword: { type: 'string', required: true },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value as string }] },
+    async execute(args) { return `${args.symbol}|${args.keyword}` },
+  }))
+  await run(ctx, 'quote ADBE news')
+  const results = adapter.requests.at(-1)!.messages.filter(message => message.role === 'tool').map(textOf)
+  // The second call splits the target arguments between `args` and the router
+  // call itself; the router's own `query` control must not swallow the keyword.
+  assert.deepEqual(results.slice(-2), ['ADBE|AI', 'MSFT|cloud'])
+})
+
+test('a malformed routed call names the target schema and what arrived', async (t) => {
+  const { ctx, adapter } = await mount(t, {
+    config: { tools: { surface: 'cache' } },
+    script: [
+      routeCall('ambiguous', { operation: 'call', name: 'needs_two', args: { foo: 1, bar: 2 } }),
+      textResponse('done'),
+    ],
+    decider: byTables([{ needs_two: 0.9 }]),
+  })
+  ctx.tools.register(defineTool({
+    name: 'needs_two',
+    description: 'Need two declared arguments.',
+    parameters: {
+      alpha: { type: 'string', required: true },
+      beta: { type: 'string', required: true },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value as string }] },
+    async execute() { return 'unused' },
+  }))
+  await run(ctx, 'call needs_two')
+  const results = adapter.requests.at(-1)!.messages.filter(message => message.role === 'tool').map(textOf)
+  const failure = results.at(-1)!
+  assert.match(failure, /missing required property "alpha"/u)
+  assert.match(failure, /missing required property "beta"/u)
+  assert.match(failure, /expects \{alpha\*:string, beta\*:string\}/u)
+  assert.match(failure, /received \{foo, bar\}/u)
+})
+
+test('an unavailable tool names the tools that are callable', async (t) => {
+  const { ctx, adapter } = await mount(t, {
+    config: { tools: { surface: 'cache' } },
+    script: [
+      // A PTC entry the profile does not expose; the model should learn which
+      // tools this step actually declares instead of guessing again.
+      routeCall('missing', { operation: 'call', name: 'run_code', code: 'print(1)' }),
+      textResponse('done'),
+    ],
+    decider: byTables([{ alpha: 0.9 }]),
+  })
+  await run(ctx, 'run the program')
+  const results = adapter.requests.at(-1)!.messages.filter(message => message.role === 'tool').map(textOf)
+  const failure = results.at(-1)!
+  assert.match(failure, /unknown tool "run_code"/u)
+  assert.match(failure, /tools you can call directly: .*alpha/u)
+})
+
 test('an explicit capability request reopens hidden tools even in turn mode', async (t) => {
   const { ctx, adapter, decisions } = await mount(t, {
     config: { tools: { surface: 'cache' }, mode: 'turn' },
@@ -1129,13 +1204,13 @@ test('cache-first preserves the run_code surface for a program root', async (t) 
         output: { schema: { type: 'array', items: { type: 'json' } }, render: (_args, value) => value as unknown as ContentBlock[] },
         async execute() { return [{ type: 'text', text: 'run_code says hi' }] },
       })
-      const executor: ToolExecutor = {
-        describe: () => ({ schemas: [projectToolSchema(program, false)], knownNames: ['run_code'] }),
-        execute: input => executeToolBatch(input, new ToolExecutionPipeline(agentCtx, {
-          get: name => name === 'run_code' ? program : undefined,
-        }), () => 10),
+      const registry: ToolRegistry = {
+        register: () => () => {},
+        include: () => () => {},
+        get: name => name === 'run_code' ? program : undefined,
+        getAll: () => [program],
       }
-      agentCtx.tools.setExecutor(executor)
+      agentCtx.tools.setRoot(registry)
     },
   })
   await send(ctx, agent, 'run the program')

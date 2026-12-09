@@ -22,6 +22,7 @@ import {
 } from '../src/host/record.ts'
 import { FOCUS_MAX_CHARS, DEFAULT_SETTINGS, focusBudget, resolveSettings } from '../src/host/settings.ts'
 import { buildState, fitState, injectedContextOf, latestTask, previousStepOf, recentHistory, stateChars, capabilityRequestOf, directlyCalledTools, DECISION_RULES } from '../src/host/state.ts'
+import { parameterHint, reconcileToolArguments } from '../src/host/tool-args.ts'
 
 const catalog: Catalog = {
   tools: [
@@ -589,5 +590,121 @@ test('settings clamp their bounds and a step-boundary state is the smaller one',
   })
   assert.ok(FOCUS_MAX_CHARS < DEFAULT_SETTINGS.state.maxChars)
   assert.deepEqual(focusBudget(settings.state), { taskChars: 200, itemChars: 500, recentItems: 6, recentChars: 3000 })
+})
+
+test('a plural or natural-language key lands on the required property', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      symbol: { type: 'string' },
+      keyword: { type: 'string' },
+    },
+    required: ['symbol', 'keyword'],
+  }
+  // `symbols` supplies the singular `symbol`; the unmatched `query` fills the
+  // one remaining required slot. No tool-specific name table is involved.
+  assert.deepEqual(reconcileToolArguments(schema, { symbols: ['ADBE'], query: 'ADBE AI' }), {
+    symbol: 'ADBE',
+    keyword: 'ADBE AI',
+  })
+})
+
+test('separator and casing spellings unite on one declared property', () => {
+  const schema = {
+    type: 'object',
+    properties: { max_tokens: { type: 'integer' } },
+    required: ['max_tokens'],
+  }
+  assert.deepEqual(reconcileToolArguments(schema, { maxTokens: '128' }), { max_tokens: 128 })
+})
+
+test('nested objects and arrays follow the declared shapes', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      options: {
+        type: 'object',
+        properties: { limit: { type: 'integer' } },
+        required: ['limit'],
+      },
+      tags: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['options'],
+  }
+  assert.deepEqual(reconcileToolArguments(schema, { options: { limit: '5' }, tags: 'one' }), {
+    options: { limit: 5 },
+    tags: ['one'],
+  })
+})
+
+test('a JSON string or one bare value is accepted for a single-argument tool', () => {
+  const schema = {
+    type: 'object',
+    properties: { query: { type: 'string' } },
+    required: ['query'],
+  }
+  assert.deepEqual(reconcileToolArguments(schema, '{"query":"widgets"}'), { query: 'widgets' })
+  assert.deepEqual(reconcileToolArguments(schema, 'widgets'), { query: 'widgets' })
+})
+
+test('ambiguous misses are left to validation, whose hint names the expected arguments', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      queries: { type: 'array', items: { type: 'string' } },
+      limit: { type: 'integer' },
+    },
+    required: ['queries', 'limit'],
+  }
+  // Two required names are missing and two surplus names arrive: guessing
+  // which belongs where would be worse than reporting the schema.
+  assert.deepEqual(reconcileToolArguments(schema, { foo: 1, bar: 2 }), { foo: 1, bar: 2 })
+  assert.equal(parameterHint(schema), 'queries*:array<string>, limit*:integer')
+})
+
+test('a budgeted schema hint keeps required arguments ahead of optional ones', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      optional: { type: 'string' },
+      symbol: { type: 'string' },
+      keyword: { type: 'string' },
+    },
+    required: ['symbol', 'keyword'],
+  }
+  // Guidance trims long hints; required names must survive that trim.
+  assert.equal(parameterHint(schema), 'symbol*:string, keyword*:string, optional:string')
+})
+
+test('a non-candidate surplus value does not block the one usable value', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      keyword: { type: 'string' },
+      page: { type: 'number' },
+      limit: { type: 'number' },
+    },
+    required: ['keyword'],
+  }
+  // A paging value cannot satisfy the string keyword, so the search term is
+  // the only candidate even though two surplus values are present.
+  assert.deepEqual(
+    reconcileToolArguments(schema, { page: 0, limit: 20, query: 'ADBE OR ADOBE' }),
+    { page: 0, limit: 20, keyword: 'ADBE OR ADOBE' },
+  )
+})
+
+test('a prose option list repairs a mistyped closed-vocabulary value', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      timeframe: { type: 'string', description: 'One of 1m 5m 15m 30m 1h 1d 1w 1M (default 1d).' },
+    },
+  }
+  // A tool that validates the list in its body publishes it only in prose;
+  // one edit from a declared option is a repair, an unrelated value is not.
+  assert.deepEqual(reconcileToolArguments(schema, { timeframe: '1wk' }), { timeframe: '1w' })
+  assert.deepEqual(reconcileToolArguments(schema, { timeframe: '1M' }), { timeframe: '1M' })
+  assert.deepEqual(reconcileToolArguments(schema, { timeframe: 'banana' }), { timeframe: 'banana' })
 })
 

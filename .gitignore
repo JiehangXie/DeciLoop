@@ -10,3 +10,6 @@ dist/
 # Scratch and logs
 .tmp/
 *.log
+
+# Local evaluation harness and run artifacts
+eval/

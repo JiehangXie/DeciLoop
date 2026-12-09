@@ -3,11 +3,12 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Context } from '@deepseek-ai/cordis'
 import { HarnessError, type ContentBlock, type ToolCallId } from '@deepseek-ai/dsh-llm'
-import { defineTool, RUN_CODE_NAME, ToolArgsError, ToolNotFoundError, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { defineTool, RUN_CODE_NAME, ToolArgsError, ToolNotFoundError, validateJsonSchemaValue, type JsonSchemaNode, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { summarize } from './catalog.ts'
 import { PROTECTED_TOOLS, TOOL_ROUTER_NAME } from './settings.ts'
+import { parameterHint, reconcileToolArguments, recordOf } from './tool-args.ts'
 import { compactToolResult, readToolResult, type ToolResults } from './tool-results.ts'
 import { declarationsOf, hasTool, narrowToolSet, type ToolSet } from './tool-set.ts'
 
@@ -18,40 +19,6 @@ const NATIVE_SCHEMA_RATIO = 2
 
 const schemaChars = ({ name, description, parameters }: ToolDefinition): number =>
   JSON.stringify({ name, description, parameters }).length
-
-/** A JSON object, or undefined for anything else. */
-function recordOf(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-}
-
-/** A compact type name for one argument schema. */
-function typeHint(schema: unknown): string {
-  const node = recordOf(schema)
-  if (node === undefined) return 'any'
-  if (Array.isArray(node.enum)) return node.enum.map(String).join('|')
-  const type = node.type
-  if (type === 'array') {
-    const items = recordOf(node.items)
-    return `array<${typeof items?.type === 'string' ? items.type : 'any'}>`
-  }
-  return typeof type === 'string' ? type : 'any'
-}
-
-/**
- * Argument names a tool accepts, with `*` marking a required one. The main
- * model reaches tools only through this router, so a list result must carry
- * enough shape to call one without guessing its argument names.
- */
-function parameterHint(parameters: Record<string, unknown>): string {
-  const properties = recordOf(parameters.properties)
-  if (properties === undefined || Object.keys(properties).length === 0) return ''
-  const required = new Set(Array.isArray(parameters.required)
-    ? parameters.required.filter((name): name is string => typeof name === 'string')
-    : [])
-  return Object.entries(properties)
-    .map(([name, schema]) => `${name}${required.has(name) ? '*' : ''}:${typeHint(schema)}`)
-    .join(', ')
-}
 
 /** Give the main model enough of the selected tool schemas to call through the router directly. */
 export function routedToolGuidance(declarations: readonly ToolDefinition[], ranked: readonly string[]): string {
@@ -92,8 +59,10 @@ export function createToolRouter(ctx: Context, results: ToolResults) {
   const disabled = new WeakSet<object>()
   const childFailures = new WeakMap<object, import('@deepseek-ai/dsh-tools').ToolExecutionFailure>()
   const pipeline = new ToolExecutionPipeline(ctx, {
-    get(name, agent, toolSet) {
-      return toolSet === undefined ? undefined : tools.get(name, agent, toolSet)
+    get(name, agent, toolStep) {
+      if (toolStep === undefined) return undefined
+      const definition = tools.get(name, agent)
+      return definition !== undefined && toolStep.declares(definition) ? definition : undefined
     },
   })
   const entry = defineTool({
@@ -111,7 +80,7 @@ export function createToolRouter(ctx: Context, results: ToolResults) {
     },
     output: { schema: { type: 'array', items: { type: 'json' } }, render: (_args, value) => value as unknown as ContentBlock[] },
     async execute(args, exec) {
-      const snapshot = exec.toolSet === undefined ? undefined : snapshots.get(exec.toolSet)
+      const snapshot = exec.toolStep === undefined ? undefined : snapshots.get(exec.toolStep)
       const agent = exec.agent
       if (agent === undefined || snapshot === undefined) throw new ToolNotFoundError(TOOL_ROUTER_NAME)
       const { captured, pool, candidates, partialSearch } = snapshot
@@ -125,7 +94,7 @@ export function createToolRouter(ctx: Context, results: ToolResults) {
 
       if (args.operation === 'list') {
         const available = declarationsOf(captured, agent).filter(tool =>
-          pool.has(tool.name) && !direct(tool.name) && tools.get(tool.name, agent, captured) === tool)
+          pool.has(tool.name) && !direct(tool.name) && tools.get(tool.name, agent) === tool)
         const terms = [...new Set(args.query?.slice(0, 200).trim().toLowerCase().split(/\s+/u).filter(Boolean))]
         const matches = terms.length === 0
           ? available.filter(tool => candidates?.has(tool.name) ?? true)
@@ -165,8 +134,18 @@ export function createToolRouter(ctx: Context, results: ToolResults) {
       }
 
       const name = args.name ?? ''
-      const tool = pool.has(name) && !direct(name) ? tools.get(name, agent, captured) : undefined
-      if (tool === undefined) throw new ToolNotFoundError(name)
+      const current = pool.has(name) && !direct(name) ? tools.get(name, agent) : undefined
+      const tool = current !== undefined && captured.declares(current) ? current : undefined
+      if (tool === undefined) {
+        // The callable names turn an unavailable tool into a recoverable
+        // mistake: PTC entries and native-only rows name themselves as direct
+        // tools instead of leaving the model to guess again.
+        const callable = declarationsOf(captured, agent)
+          .filter(definition => definition.name !== TOOL_ROUTER_NAME)
+          .map(definition => definition.name)
+          .slice(0, 16)
+        throw new ToolNotFoundError(name, callable)
+      }
       // Task-pool membership, not the current candidate list, is the capability
       // boundary. The candidates only shape what `list` shows by default; a
       // hidden pool tool the model still remembers must run instead of failing.
@@ -174,14 +153,30 @@ export function createToolRouter(ctx: Context, results: ToolResults) {
         return [{ type: 'text', text: JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }) }]
       }
 
+      const targetArguments = reconcileToolArguments(tool.parameters, suppliedTarget(args as unknown as Record<string, unknown>))
+      const targetSchema = recordOf(tool.parameters)
+      // Report a malformed call against the tool's own schema here, so the
+      // model reads the expected argument names instead of a bare child error.
+      const violations = targetSchema === undefined
+        ? []
+        : validateJsonSchemaValue(targetSchema as JsonSchemaNode, targetArguments, '')
+      if (violations.length > 0) {
+        const hint = parameterHint(targetSchema ?? {})
+        const received = Object.keys(targetArguments)
+        throw new ToolArgsError([
+          ...violations,
+          `${tool.name} expects ${hint === '' ? 'no arguments' : `{${hint}}`}; received ${received.length === 0 ? 'none' : `{${received.join(', ')}}`}`,
+        ])
+      }
+
       const prepared = await pipeline.prepare({
         name: tool.name,
-        arguments: args.args ?? {},
+        arguments: targetArguments,
         callId: brandString<ToolCallId>(`deciloop-${randomUUID()}`),
         rootCallId: exec.rootCallId,
-        parent: exec.token,
+        parent: exec.parent ?? { token: exec.token, environment: exec.environment },
         agent,
-        toolSet: captured,
+        toolStep: captured,
         signal: exec.signal,
       })
       const result = await pipeline.complete(prepared.exec, prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared)
@@ -210,6 +205,19 @@ export function createToolRouter(ctx: Context, results: ToolResults) {
       }
     },
   })
+
+  /** Router input that steers a `call`; every other top-level property belongs to the target tool. */
+  const CALL_CONTROL = new Set(['operation', 'name', 'args', 'fallback'])
+
+  /** The target arguments the model supplied: the declared `args` slot, or top-level properties beyond call control. */
+  function suppliedTarget(args: Record<string, unknown>): unknown {
+    const nested = recordOf(args.args) ?? {}
+    // Some models split the target arguments: a page nested under `args` and a
+    // search term spread over the router call. Merge both, keeping the nested
+    // value on a duplicate, so neither half is silently dropped.
+    const spread = Object.fromEntries(Object.entries(args).filter(([name]) => !CALL_CONTROL.has(name)))
+    return { ...spread, ...nested }
+  }
 
   ctx.effect(() => tools.register(entry), 'deciloop: tool router')
 

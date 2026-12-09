@@ -12,6 +12,8 @@ DeciLoop 的起点很具体：工具表太长了。插件一多，主模型每�
 
 路由入口除了 `request`，还有四个操作：`list` 搜索任务作用域，`describe` 读取完整 JSON Schema，`call` 调用工具，`read_result` 分页读取较早的大结果。作用域内的工具都可以按名直接调用，实际执行仍走 Harness 的执行管线，审批、守卫、取消和延迟上下文都继承原有行为。
 
+`call` 在交给执行管线前，会按目标工具自己的 JSON Schema 校正模型给出的参数（参数可以放进 `args`，也可以与 `operation`、`name` 等控制字段并列展开）：单复数、大小写和分隔符拼写视为同一个参数名；只有一个必填项缺失、且只有一个多余参数时，把值移到正确名字下；标量与数组、字符串与数字/布尔值、JSON 字符串与对象按声明形状互转。校正仍不合法时，错误信息会列出该工具期望的参数名和本次收到的参数名，模型可以直接重试，不需要插件为每个工具维护参数别名表。
+
 决策端拿到的是裁剪后的状态，包括任务、最近的真实工具调用和结果。任务文本、会话内容和工具结果只作为判断依据，不会被当成决策模型的指令。决策记录写入会话审计，不进入任何模型请求。
 
 不提供固定入口的注册表沿用 Harness 的工具更新能力，PTC 的 `run_code` 保持原生行为。`tools.surface: filter` 则回到逐回合裁剪声明，代价是前缀复用变差。
@@ -28,7 +30,7 @@ pnpm dsh plugin --profile <name> add <本仓库路径>
 
 要启动网页端，profile 里需要有 `@deepseek-ai/dsh-web-app` bundle。
 
-DeciLoop 的 bundle 会替换 AgentLoop。如果 profile 里已经有针对原 `agent-loop` 行的配置覆写，需要改成 DeciLoop 对应的行。本包以 DeepSeek Harness `0.2.2-rc.5` 为基准，`engines.dsh` 和 peer 依赖都固定在这个版本。
+DeciLoop 的 bundle 会替换 AgentLoop。如果 profile 里已经有针对原 `agent-loop` 行的配置覆写，需要改成 DeciLoop 对应的行。本包以 DeepSeek Harness `0.2.3-alpha.4` 为基准，`engines.dsh` 和 peer 依赖都固定在这个版本。仍停留在 `0.2.2-rc.5` 的安装请使用 `v0.1.0-dsh-0.2.2-rc.5` tag。
 
 要接其他模型服务，先看 [协议接入](docs/protocols.zh.md)。
 
